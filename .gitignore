@@ -1,0 +1,10 @@
+/target
+/.venv
+__pycache__/
+*.pyc
+*.so
+*.pyd
+/dist
+.DS_Store
+*.parquet
+.claude/settings.local.json

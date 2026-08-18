@@ -1,0 +1,31 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "petquar"
+version = "0.1.0"
+description = "Visualize Apache Parquet file internals from metadata only"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "jinja2>=3.1",
+]
+
+[project.optional-dependencies]
+s3 = ["fsspec>=2024.6", "s3fs>=2024.6"]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[project.scripts]
+petquar = "petquar.cli:main"
+
+[tool.maturin]
+python-source = "python"
+module-name = "petquar._native"
+features = ["pyo3/extension-module"]
+
+[tool.ruff]
+line-length = 100
