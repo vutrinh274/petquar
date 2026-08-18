@@ -123,22 +123,6 @@ function makeInteractive(node, label) {
 let selectedBlock = null;
 const pageHeaderCache = new Map();
 
-// Base width must match the expandedWidth passed to setupPanelCollapse("inspector-panel", ...) in app.js.
-const INSPECTOR_BASE_W = "360px";
-const INSPECTOR_WIDE_W = "620px";
-
-// Opening a details section widens the Inspector sideways (borrowing space
-// from the diagram's 1fr track) instead of just growing the panel taller.
-function syncInspectorWidth() {
-  const panel = document.getElementById("inspector-panel");
-  if (panel.classList.contains("collapsed")) return; // rail-collapsed: leave it alone
-  const anyOpen = !!panel.querySelector("#inspector-content details.advanced-details[open]");
-  document.documentElement.style.setProperty("--inspector-w", anyOpen ? INSPECTOR_WIDE_W : INSPECTOR_BASE_W);
-}
-document.addEventListener("toggle", (evt) => {
-  if (evt.target.matches?.(".advanced-details")) syncInspectorWidth();
-}, true);
-
 function selectBlock(domEl, render) {
   if (selectedBlock) selectedBlock.classList.remove("selected");
   domEl.classList.add("selected");
@@ -147,7 +131,29 @@ function selectBlock(domEl, render) {
   content.innerHTML = "";
   content.classList.remove("inspector-empty");
   render(content);
-  syncInspectorWidth();
+  openInspectorDrawer();
+}
+
+const INSPECTOR_W = "380px";
+
+function openInspectorDrawer() {
+  const drawer = document.getElementById("inspector-drawer");
+  drawer.classList.add("open");
+  drawer.setAttribute("aria-hidden", "false");
+  document.documentElement.style.setProperty("--inspector-w", INSPECTOR_W);
+  dismissNudge();
+}
+
+function closeInspectorDrawer() {
+  const drawer = document.getElementById("inspector-drawer");
+  drawer.classList.remove("open");
+  drawer.setAttribute("aria-hidden", "true");
+  document.documentElement.style.setProperty("--inspector-w", "0px");
+}
+
+function dismissNudge() {
+  const note = document.getElementById("guide-note");
+  if (note) note.hidden = true;
 }
 
 function fact(k, v) {
@@ -160,7 +166,7 @@ function inspectorHeader(container, title, subtitle) {
 }
 
 function inspectMagicNumber(container) {
-  inspectorHeader(container, "Magic number — \"PAR1\"", "step 1 of 4");
+  inspectorHeader(container, "Magic number — \"PAR1\"");
   container.appendChild(
     explainP(
       "Every Parquet file starts and ends with the 4 bytes \"PAR1\" (its magic number). It's how a reader confirms " +
@@ -172,9 +178,9 @@ function inspectMagicNumber(container) {
 }
 
 function inspectFileMetadata(container, meta) {
-  const rgBytes = (meta.row_groups || []).reduce((s, rg) => s + (rg.total_byte_size || 0), 0);
+  const rgBytes = (meta.row_groups || []).reduce((s, rg) => s + (rg.total_compressed_size || 0), 0);
   const footerEstimate = Math.max(0, (meta.file_size || 0) - rgBytes - 8);
-  inspectorHeader(container, "FileMetadata (the footer)", "step 3 of 4");
+  inspectorHeader(container, "FileMetadata (the footer)");
   container.appendChild(
     explainP(
       "The footer is a thrift-encoded index of the whole file: the schema, and for every row group and column " +
@@ -188,10 +194,47 @@ function inspectFileMetadata(container, meta) {
   facts.appendChild(fact("format version", String(meta.version)));
   facts.appendChild(fact("row groups", String(meta.num_row_groups)));
   container.appendChild(facts);
+
+  container.appendChild(
+    detailsSection("Schema", (d) => {
+      d.appendChild(
+        el("p", {
+          class: "inspector-explain",
+          text: "The shape of your data: every column, its type, and whether it can be null.",
+        }),
+      );
+      const tree = el("div", { class: "schema-tree" });
+      const ul = el("ul");
+      // The top-level schema node is a synthetic wrapper (always named
+      // "schema") -- skip it and render its fields directly.
+      for (const field of meta.schema?.fields || []) {
+        ul.appendChild(schemaNodeEl(field));
+      }
+      tree.appendChild(ul);
+      d.appendChild(tree);
+    }),
+  );
+}
+
+function schemaNodeEl(node) {
+  const li = el("li");
+  li.appendChild(el("span", { class: "field-name", text: node.name }));
+  li.appendChild(
+    el("span", {
+      class: "field-type",
+      text: node.kind === "primitive" ? node.logical_type ?? node.converted_type ?? node.physical_type : `${node.repetition ?? ""} group`,
+    }),
+  );
+  if (node.kind === "group" && node.fields) {
+    const ul = el("ul");
+    for (const field of node.fields) ul.appendChild(schemaNodeEl(field));
+    li.appendChild(ul);
+  }
+  return li;
 }
 
 function inspectRowGroup(container, rg) {
-  inspectorHeader(container, `Row group ${rg.index}`, `step 2 of 4 · ${rg.columns.length} column chunks`);
+  inspectorHeader(container, `Row group ${rg.index}`, `${rg.columns.length} column chunks`);
   container.appendChild(
     explainP(
       "A row group is a horizontal slice of the table: a fixed batch of rows, stored together, with every " +
@@ -201,7 +244,8 @@ function inspectRowGroup(container, rg) {
   );
   const facts = el("ul", { class: "inspector-facts" });
   facts.appendChild(fact("rows", rg.num_rows.toLocaleString()));
-  facts.appendChild(fact("size on disk", formatBytes(rg.total_byte_size)));
+  facts.appendChild(fact("size on disk", formatBytes(rg.total_compressed_size)));
+  facts.appendChild(fact("uncompressed size", formatBytes(rg.total_byte_size)));
   facts.appendChild(fact("columns", String(rg.columns.length)));
   container.appendChild(facts);
 }
@@ -276,30 +320,11 @@ function detailsSection(summaryText, build) {
   return details;
 }
 
-function appendPagesSection(container, col) {
-  if (col.pages == null) {
-    container.appendChild(
-      el("p", {
-        class: "inspector-explain",
-        text: "This file wasn't written with a page index, so individual pages aren't visible -- only the whole chunk's stats above.",
-      }),
-    );
-    return;
-  }
-  if (col.pages.length === 0) return;
-
-  const pageCountLabel = col.pages.length === 1 ? "1 page" : `${col.pages.length} pages`;
-  const pagesDetails = detailsSection(`Pages — ${pageCountLabel}`, (d) => {
-    d.appendChild(
-      el("p", {
-        class: "inspector-explain",
-        text: "A page is the smallest unit a reader decompresses at once. Width = page size on disk.",
-      }),
-    );
-  });
-  container.appendChild(pagesDetails);
-  container = pagesDetails;
-
+// Renders the page-strip + click-to-inspect detail pane for a set of pages,
+// whether they came from the file's column/offset index (rows/min/max/null
+// available per page) or were reconstructed by walking headers directly
+// (only what each page header itself carries: type/encoding/num_values).
+function renderPageStrip(container, col, pages) {
   const color = TYPE_COLORS[col.physical_type] ?? "var(--border-strong)";
   const strip = el("div", { class: "page-strip" });
   const detail = el("div", { class: "page-detail" });
@@ -311,12 +336,16 @@ function appendPagesSection(container, col) {
 
     const facts = el("ul", { class: "inspector-facts" });
     facts.appendChild(fact("page", `#${page.index}`));
-    facts.appendChild(fact("rows", page.num_rows.toLocaleString()));
-    facts.appendChild(fact("first row", page.first_row_index.toLocaleString()));
+    if (page.num_rows != null) {
+      facts.appendChild(fact("rows", page.num_rows.toLocaleString()));
+      facts.appendChild(fact("first row", page.first_row_index.toLocaleString()));
+    } else if (page.num_values != null) {
+      facts.appendChild(fact("values", page.num_values.toLocaleString()));
+    }
     facts.appendChild(fact("compressed size", formatBytes(page.compressed_size)));
-    facts.appendChild(fact("min", page.min ?? "n/a"));
-    facts.appendChild(fact("max", page.max ?? "n/a"));
-    facts.appendChild(fact("null count", page.null_count ?? "n/a"));
+    if ("min" in page) facts.appendChild(fact("min", page.min ?? "n/a"));
+    if ("max" in page) facts.appendChild(fact("max", page.max ?? "n/a"));
+    if ("null_count" in page) facts.appendChild(fact("null count", page.null_count ?? "n/a"));
     detail.appendChild(facts);
 
     const headerNote = el("p", { class: "inspector-explain page-header-note", text: "Loading page header…" });
@@ -355,8 +384,12 @@ function appendPagesSection(container, col) {
     }
   };
 
-  col.pages.forEach((page) => {
-    const label = `Page ${page.index} — ${formatBytes(page.compressed_size)}, ${page.num_rows.toLocaleString()} rows`;
+  pages.forEach((page) => {
+    const sizeLabel = formatBytes(page.compressed_size);
+    const label =
+      page.num_rows != null
+        ? `Page ${page.index} — ${sizeLabel}, ${page.num_rows.toLocaleString()} rows`
+        : `Page ${page.index} — ${sizeLabel}${page.page_type ? `, ${page.page_type}` : ""}`;
     const block = el("div", {
       class: "block page-block",
       style: `flex: ${Math.max(page.compressed_size, 1)} 0 0; background: color-mix(in srgb, ${color} 55%, var(--surface-1));`,
@@ -369,7 +402,69 @@ function appendPagesSection(container, col) {
 
   container.appendChild(strip);
   container.appendChild(detail);
-  showPage(col.pages[0], strip.firstChild);
+  showPage(pages[0], strip.firstChild);
+}
+
+function appendPagesSection(container, col) {
+  if (col.pages != null && col.pages.length > 0) {
+    const pageCountLabel = col.pages.length === 1 ? "1 page" : `${col.pages.length} pages`;
+    const pagesDetails = detailsSection(`Pages — ${pageCountLabel}`, (d) => {
+      d.appendChild(
+        el("p", {
+          class: "inspector-explain",
+          text: "A page is the smallest unit a reader decompresses at once. Width = page size on disk.",
+        }),
+      );
+    });
+    container.appendChild(pagesDetails);
+    renderPageStrip(pagesDetails, col, col.pages);
+    return;
+  }
+  if (col.pages != null) return; // index present but reports zero pages -- nothing to show
+
+  const startOffset = col.dictionary_page_offset ?? col.data_page_offset;
+  if (startOffset == null) {
+    container.appendChild(
+      el("p", {
+        class: "inspector-explain",
+        text: "This file wasn't written with a page index, and no page offset is available to reconstruct pages either.",
+      }),
+    );
+    return;
+  }
+
+  // No index: reconstruct the page list by walking headers directly, lazily
+  // -- only once this section is actually opened, and only the small header
+  // prefixes are read, never the page data.
+  const preloadNote = el("p", {
+    class: "inspector-explain",
+    text: "This file wasn't written with a page index. Expanding this reads each page's header directly (never the page data) to reconstruct the list.",
+  });
+  const pagesDetails = detailsSection("Pages", (d) => d.appendChild(preloadNote));
+  container.appendChild(pagesDetails);
+
+  let loaded = false;
+  pagesDetails.addEventListener("toggle", async () => {
+    if (!pagesDetails.open || loaded) return;
+    loaded = true;
+    const loadingNote = el("p", { class: "inspector-explain", text: "Reading page headers…" });
+    pagesDetails.replaceChild(loadingNote, preloadNote);
+    try {
+      const res = await fetch(`/api/walk-pages?start_offset=${startOffset}&total_compressed_size=${col.compressed_size}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const { pages } = await res.json();
+      pagesDetails.removeChild(loadingNote);
+      if (!pages.length) {
+        pagesDetails.appendChild(el("p", { class: "inspector-explain", text: "No pages found." }));
+        return;
+      }
+      const summary = pagesDetails.querySelector("summary");
+      if (summary) summary.textContent = `Pages — ${pages.length === 1 ? "1 page" : `${pages.length} pages`} (reconstructed)`;
+      renderPageStrip(pagesDetails, col, pages);
+    } catch (err) {
+      loadingNote.textContent = `Couldn't reconstruct pages: ${err}`;
+    }
+  });
 }
 
 function buildMagicBlock(label) {
@@ -384,8 +479,10 @@ function buildMagicBlock(label) {
 // A full-width strip for the magic number, matching the row-group-header
 // layout grammar (title left, meta right) instead of a small centered pill
 // that looked lost next to the wide row-group cards.
-function buildFileEdge(block, edgeLabel) {
-  return el("div", { class: "file-edge" }, [el("span", { class: "file-edge-label", text: edgeLabel }), block]);
+function buildFileEdge(block, edgeLabel, magicOnRight = false) {
+  const label = el("span", { class: "file-edge-label", text: edgeLabel });
+  const children = magicOnRight ? [label, block] : [block, label];
+  return el("div", { class: "file-edge" }, children);
 }
 
 function buildColumnChunkBlock(col) {
@@ -408,7 +505,7 @@ function buildColumnChunkBlock(col) {
 }
 
 function buildRowGroupBlock(rg, maxRGBytes, isFirst) {
-  const proportion = maxRGBytes ? rg.total_byte_size / maxRGBytes : 0;
+  const proportion = maxRGBytes ? rg.total_compressed_size / maxRGBytes : 0;
   const stripHeight = Math.round(40 + proportion * 160);
   const revealDelay = Math.min(rg.index * 0.05, 0.4);
 
@@ -420,33 +517,58 @@ function buildRowGroupBlock(rg, maxRGBytes, isFirst) {
     ]),
     el("span", {
       class: "row-group-stats",
-      text: `${rg.num_rows.toLocaleString()} rows · ${formatBytes(rg.total_byte_size)}`,
+      text: `${rg.num_rows.toLocaleString()} rows · ${formatBytes(rg.total_compressed_size)}`,
     }),
   ]);
 
+  // Building every column chunk's DOM node for every row group up front is
+  // fine for a handful of row groups, but files with thousands of them (e.g.
+  // TPC-H scale factors) turn into tens of thousands of nodes -- most of it
+  // hidden behind the collapsed state. Defer building a strip's contents
+  // until the row group is actually expanded.
   const strip = el("div", { class: "chunk-strip", style: `height:${stripHeight}px` });
-  rg.columns.forEach((col) => strip.appendChild(buildColumnChunkBlock(col)));
+  let stripBuilt = false;
+  const ensureStripBuilt = () => {
+    if (stripBuilt) return;
+    stripBuilt = true;
+    rg.columns.forEach((col) => strip.appendChild(buildColumnChunkBlock(col)));
+  };
+  if (isFirst) ensureStripBuilt();
 
   const block = el("div", {
     class: `block row-group-block${isFirst ? "" : " collapsed"}`,
     style: `animation-delay: ${revealDelay}s`,
   }, [header, strip]);
-  const label = `Row group ${rg.index} — ${rg.num_rows.toLocaleString()} rows, ${formatBytes(rg.total_byte_size)}`;
-  makeInteractive(header, `${label} — click to expand/collapse`);
+  const label = `Row group ${rg.index} — ${rg.num_rows.toLocaleString()} rows, ${formatBytes(rg.total_compressed_size)}`;
 
-  header.addEventListener("click", (evt) => {
+  // Two distinct actions were sharing one click target (toggling the strip
+  // AND opening the Inspector at once), which read as unpredictable -- one
+  // click doing two unrelated things with no way to do just one. Split them:
+  // the chevron is the only thing that toggles; the rest of the header (and
+  // the block generally) just inspects, matching how everything else here
+  // (magic numbers, FileMetadata, column chunks) is a plain click-to-inspect
+  // target with no side effect on layout.
+  makeInteractive(toggleIcon, `${collapsedLabel(!isFirst)} row group ${rg.index}`);
+  toggleIcon.addEventListener("click", (evt) => {
     evt.stopPropagation();
-    block.classList.toggle("collapsed");
-    toggleIcon.textContent = block.classList.contains("collapsed") ? "▸" : "▾";
-    selectBlock(block, (c) => inspectRowGroup(c, rg));
+    const collapsed = block.classList.toggle("collapsed");
+    toggleIcon.textContent = collapsed ? "▸" : "▾";
+    toggleIcon.setAttribute("aria-label", `${collapsedLabel(collapsed)} row group ${rg.index}`);
+    if (!collapsed) ensureStripBuilt();
   });
+
+  makeInteractive(header, `${label} — click to inspect`);
   block.addEventListener("click", () => selectBlock(block, (c) => inspectRowGroup(c, rg)));
   return block;
 }
 
+function collapsedLabel(currentlyCollapsed) {
+  return currentlyCollapsed ? "Expand" : "Collapse";
+}
+
 function buildFileMetadataBlock(meta) {
   const footerNote = "Schema + row group / column chunk index + statistics";
-  const block = el("div", { class: "block file-metadata-block" }, [
+  const block = el("div", { class: "block file-metadata-block", id: "file-metadata-block" }, [
     el("div", { text: "FileMetadata" }),
     el("div", { style: "font-weight:400; font-size:11px; margin-top:4px; color:var(--text-muted)", text: footerNote }),
   ]);
@@ -462,10 +584,11 @@ function renderFileLayout(meta) {
 
   const rowGroups = meta.row_groups || [];
 
-  const maxRGBytes = Math.max(...rowGroups.map((rg) => rg.total_byte_size || 0), 1);
+  const maxRGBytes = Math.max(...rowGroups.map((rg) => rg.total_compressed_size || 0), 1);
 
-  const firstMagicBlock = buildMagicBlock("PAR1");
-  container.appendChild(buildFileEdge(firstMagicBlock, "Beginning of file"));
+  const beginEdge = buildFileEdge(buildMagicBlock("PAR1"), "Beginning of file", true);
+  beginEdge.id = "file-begin-edge";
+  container.appendChild(beginEdge);
 
   rowGroups.forEach((rg, i) => {
     container.appendChild(buildRowGroupBlock(rg, maxRGBytes, i === 0));
@@ -474,10 +597,7 @@ function renderFileLayout(meta) {
   const footerBlock = buildFileMetadataBlock(meta);
   container.appendChild(footerBlock);
 
-  const lastMagicBlock = buildMagicBlock("PAR1");
-  container.appendChild(buildFileEdge(lastMagicBlock, "End of file"));
-
-  // Auto-select the first block so a first-time visitor never lands on an
-  // empty Inspector -- the "click things" convention is invisible otherwise.
-  selectBlock(firstMagicBlock, (c) => inspectMagicNumber(c));
+  const endEdge = buildFileEdge(buildMagicBlock("PAR1"), "End of file");
+  endEdge.id = "file-end-edge";
+  container.appendChild(endEdge);
 }

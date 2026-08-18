@@ -3,9 +3,9 @@ async function main() {
   const meta = await res.json();
 
   renderSummary(meta);
-  renderSchema(meta.schema);
   renderFileLayout(meta);
   setupFeedbackLink(meta);
+  setupGotoButtons();
 }
 
 // Pre-fill the feedback issue with the current file's stats so reports
@@ -38,88 +38,48 @@ function renderSummary(meta) {
   );
 }
 
-function renderSchema(node) {
-  const root = document.getElementById("schema-tree");
-  root.innerHTML = "";
-  // The top-level node is a synthetic wrapper (always named "schema") --
-  // skip it and render its fields directly so there's no pointless extra level.
-  const ul = document.createElement("ul");
-  for (const field of node.fields || []) {
-    ul.appendChild(schemaNodeEl(field));
-  }
-  root.appendChild(ul);
-}
-
-function schemaNodeEl(node) {
-  const li = document.createElement("li");
-  const nameSpan = document.createElement("span");
-  nameSpan.className = "field-name";
-  nameSpan.textContent = node.name;
-  li.appendChild(nameSpan);
-
-  const typeSpan = document.createElement("span");
-  typeSpan.className = "field-type";
-  typeSpan.textContent =
-    node.kind === "primitive"
-      ? node.logical_type ?? node.converted_type ?? node.physical_type
-      : `${node.repetition ?? ""} group`;
-  li.appendChild(typeSpan);
-
-  if (node.kind === "group" && node.fields) {
-    const ul = document.createElement("ul");
-    for (const field of node.fields) {
-      ul.appendChild(schemaNodeEl(field));
-    }
-    li.appendChild(ul);
-  }
-  return li;
-}
-
 main().catch((err) => {
   document.getElementById("file-summary").textContent = `error: ${err}`;
   console.error(err);
 });
 
-// ---- collapsible schema / inspector panels: collapsing one gives the file
-// map the freed space (it's the grid's 1fr track), independent of the other.
-function setupPanelCollapse(panelId, cssVar, expandedWidth, storageKey, onExpand) {
-  const panel = document.getElementById(panelId);
-  const toggle = panel.querySelector(".panel-toggle");
-  const root = document.documentElement.style;
+// ---- inspector drawer: closes on its own X button; the guide note explains
+// how to find the schema and that the diagram is clickable (there's no
+// permanent Inspector/Schema card to hint at either anymore). It shows on
+// every load -- the X only hides it for the current page view, not forever.
+document.getElementById("inspector-close").addEventListener("click", closeInspectorDrawer);
 
-  const apply = (collapsed) => {
-    panel.classList.toggle("collapsed", collapsed);
-    toggle.setAttribute("aria-expanded", String(!collapsed));
-    if (collapsed) {
-      root.setProperty(cssVar, "40px");
-    } else if (onExpand) {
-      // Some panels have their own idea of "expanded" width (e.g. the
-      // Inspector grows wider still while an advanced-details section is
-      // open) -- defer to that instead of stomping it back to the base width.
-      onExpand();
-    } else {
-      root.setProperty(cssVar, expandedWidth);
-    }
-  };
+const guideNote = document.getElementById("guide-note");
+document.getElementById("guide-dismiss").addEventListener("click", () => {
+  guideNote.hidden = true;
+});
+guideNote.hidden = false;
 
-  apply(localStorage.getItem(storageKey) === "1");
+// ---- jump to beginning / FileMetadata: mainly useful once a file has
+// thousands of row groups and scrolling there by hand is tedious. Each
+// button only shows while its destination is actually out of view -- no
+// point offering "go to top" when you're already looking at the top.
+function setupGotoButtons() {
+  const topBtn = document.getElementById("goto-top");
+  const endBtn = document.getElementById("goto-end");
+  const beginEdge = document.getElementById("file-begin-edge");
+  const metadataBlock = document.getElementById("file-metadata-block");
 
-  const toggleCollapse = () => {
-    const collapsed = !panel.classList.contains("collapsed");
-    apply(collapsed);
-    localStorage.setItem(storageKey, collapsed ? "1" : "0");
-  };
-
-  panel.addEventListener("click", (evt) => {
-    if (panel.classList.contains("collapsed") || evt.target.closest(".panel-toggle")) toggleCollapse();
+  topBtn.addEventListener("click", () => {
+    beginEdge?.scrollIntoView({ behavior: "smooth", block: "center" });
   });
-  toggle.addEventListener("keydown", (evt) => {
-    if (evt.key === "Enter" || evt.key === " ") {
-      evt.preventDefault();
-      toggleCollapse();
-    }
+  endBtn.addEventListener("click", () => {
+    metadataBlock?.scrollIntoView({ behavior: "smooth", block: "center" });
   });
+
+  if (beginEdge) {
+    new IntersectionObserver(([entry]) => {
+      topBtn.hidden = entry.isIntersecting;
+    }).observe(beginEdge);
+  }
+  if (metadataBlock) {
+    new IntersectionObserver(([entry]) => {
+      endBtn.hidden = entry.isIntersecting;
+    }).observe(metadataBlock);
+  }
 }
-
-setupPanelCollapse("schema-panel", "--schema-w", "230px", "petquar-schema-collapsed");
-setupPanelCollapse("inspector-panel", "--inspector-w", "360px", "petquar-inspector-collapsed", () => syncInspectorWidth());

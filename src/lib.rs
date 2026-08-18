@@ -235,6 +235,11 @@ fn read_metadata_json(path: &str) -> Result<Value, String> {
                         "has_offset_index".into(),
                         json!(col.offset_index_offset().is_some()),
                     );
+                    c.insert("data_page_offset".into(), json!(col.data_page_offset()));
+                    c.insert(
+                        "dictionary_page_offset".into(),
+                        json!(col.dictionary_page_offset()),
+                    );
                     if let Some(stats) = col.statistics() {
                         c.insert("statistics".into(), statistics_to_json(stats));
                     } else {
@@ -256,7 +261,11 @@ fn read_metadata_json(path: &str) -> Result<Value, String> {
             json!({
                 "index": rg_idx,
                 "num_rows": rg.num_rows(),
+                // total_byte_size is the *uncompressed* size (per the Parquet
+                // format spec) -- not what's actually on disk. compressed_size
+                // sums each column chunk's real compressed bytes instead.
                 "total_byte_size": rg.total_byte_size(),
+                "total_compressed_size": rg.compressed_size(),
                 "columns": columns,
             })
         })
@@ -298,25 +307,33 @@ fn encoding_str(e: parquet::format::Encoding) -> String {
     BasicEncoding::try_from(e).map(|p| p.to_string()).unwrap_or_else(|_| format!("{e:?}"))
 }
 
-fn read_page_header_json(path: &str, offset: i64) -> Result<Value, String> {
-    let mut file = File::open(path).map_err(|e| format!("failed to open {path}: {e}"))?;
+/// Seek to `offset` and parse the Thrift-encoded page header there, returning
+/// the header plus how many bytes it took up (offset -> start of page data).
+/// Shared by the single-page lookup and the sequential page-walk below.
+fn parse_page_header_at(file: &mut File, offset: i64) -> Result<(PageHeader, i64), String> {
     file.seek(SeekFrom::Start(offset as u64))
         .map_err(|e| format!("failed to seek to {offset}: {e}"))?;
 
-    let mut protocol = TCompactInputProtocol::new(&mut file);
+    let mut protocol = TCompactInputProtocol::new(&mut *file);
     let header = PageHeader::read_from_in_protocol(&mut protocol)
         .map_err(|e| format!("failed to parse page header at {offset}: {e}"))?;
+
+    let header_size = file
+        .stream_position()
+        .map(|pos| pos as i64 - offset)
+        .unwrap_or(0);
+    Ok((header, header_size))
+}
+
+fn read_page_header_json(path: &str, offset: i64) -> Result<Value, String> {
+    let mut file = File::open(path).map_err(|e| format!("failed to open {path}: {e}"))?;
+    let (header, header_size) = parse_page_header_at(&mut file, offset)?;
 
     let mut obj = Map::new();
     obj.insert("page_type".into(), json!(page_type_str(header.type_)));
     obj.insert("uncompressed_page_size".into(), json!(header.uncompressed_page_size));
     obj.insert("compressed_page_size".into(), json!(header.compressed_page_size));
     obj.insert("crc".into(), json!(header.crc));
-    // Header size itself: how many bytes we just consumed from `offset` to reach the page data.
-    let header_size = file
-        .stream_position()
-        .map(|pos| pos as i64 - offset)
-        .unwrap_or(0);
     obj.insert("header_size".into(), json!(header_size));
 
     if let Some(dph) = &header.data_page_header {
@@ -355,6 +372,59 @@ fn read_page_header_json(path: &str, offset: i64) -> Result<Value, String> {
     Ok(Value::Object(obj))
 }
 
+/// Reconstruct a column chunk's page list by walking its page headers
+/// sequentially, for files written without a page index (ColumnIndex /
+/// OffsetIndex are both optional -- many writers skip them). Each page
+/// header states its own compressed size, so a header at `offset` tells us
+/// exactly where the next one starts; only the small header prefixes are
+/// read, never the (possibly large) page bodies in between. Bounded by
+/// `total_compressed_size` (the column chunk's total, from ColumnMetaData)
+/// so a corrupt/truncated file can't spin this into an unbounded loop.
+fn walk_pages_json(path: &str, start_offset: i64, total_compressed_size: i64) -> Result<Value, String> {
+    let mut file = File::open(path).map_err(|e| format!("failed to open {path}: {e}"))?;
+    let end_offset = start_offset + total_compressed_size;
+
+    let mut pages = Vec::new();
+    let mut offset = start_offset;
+    let mut index = 0;
+    // Sanity cap: a column chunk with more "pages" than this is almost
+    // certainly a mis-parsed offset rather than a real file.
+    while offset < end_offset && index < 200_000 {
+        let (header, header_size) = parse_page_header_at(&mut file, offset)?;
+        let compressed_size = header.compressed_page_size as i64;
+        if compressed_size < 0 || header_size <= 0 {
+            break; // malformed header; stop rather than looping forever
+        }
+
+        let num_values = header
+            .data_page_header
+            .as_ref()
+            .map(|d| d.num_values)
+            .or_else(|| header.data_page_header_v2.as_ref().map(|d| d.num_values))
+            .or_else(|| header.dictionary_page_header.as_ref().map(|d| d.num_values));
+        let encoding = header
+            .data_page_header
+            .as_ref()
+            .map(|d| d.encoding)
+            .or_else(|| header.data_page_header_v2.as_ref().map(|d| d.encoding))
+            .or_else(|| header.dictionary_page_header.as_ref().map(|d| d.encoding));
+
+        pages.push(json!({
+            "index": index,
+            "offset": offset,
+            "compressed_size": compressed_size,
+            "page_type": page_type_str(header.type_),
+            "num_values": num_values,
+            "encoding": encoding.map(encoding_str),
+        }));
+
+        offset += header_size + compressed_size;
+        index += 1;
+    }
+
+    Ok(json!({ "pages": pages }))
+}
+
 /// Read Parquet footer metadata for `path` and return it as a JSON string.
 #[pyfunction]
 fn read_metadata(path: &str) -> PyResult<String> {
@@ -372,9 +442,21 @@ fn read_page_header(path: &str, offset: i64) -> PyResult<String> {
         .map_err(|e| PyIOError::new_err(format!("failed to serialize page header: {e}")))
 }
 
+/// Reconstruct a column chunk's pages by walking page headers sequentially,
+/// starting at `start_offset` (its dictionary or data page offset) for
+/// `total_compressed_size` bytes. Used as a fallback when the file has no
+/// column/offset index to read pages from directly. Returns JSON.
+#[pyfunction]
+fn walk_pages(path: &str, start_offset: i64, total_compressed_size: i64) -> PyResult<String> {
+    let value = walk_pages_json(path, start_offset, total_compressed_size).map_err(PyIOError::new_err)?;
+    serde_json::to_string(&value)
+        .map_err(|e| PyIOError::new_err(format!("failed to serialize walked pages: {e}")))
+}
+
 #[pymodule]
 fn _native(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(read_metadata, m)?)?;
     m.add_function(wrap_pyfunction!(read_page_header, m)?)?;
+    m.add_function(wrap_pyfunction!(walk_pages, m)?)?;
     Ok(())
 }

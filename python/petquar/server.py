@@ -16,7 +16,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from petquar.metadata import load_metadata, load_page_header
+from petquar.metadata import load_metadata, load_page_header, walk_pages
 from petquar.reader import Source
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -50,6 +50,10 @@ def create_app(source: Source) -> FastAPI:
     @app.get("/api/page-header")
     def get_page_header(offset: int) -> dict[str, Any]:
         return load_page_header(source.local_path, offset)
+
+    @app.get("/api/walk-pages")
+    def get_walked_pages(start_offset: int, total_compressed_size: int) -> dict[str, Any]:
+        return walk_pages(source.local_path, start_offset, total_compressed_size)
 
     @app.get("/api/pushdown")
     def simulate_pushdown() -> dict[str, Any]:

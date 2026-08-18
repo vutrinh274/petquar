@@ -155,7 +155,7 @@ h2 {
 
 main {
   display: grid;
-  grid-template-columns: var(--schema-w, 230px) minmax(360px, 1fr) var(--inspector-w, 360px);
+  grid-template-columns: minmax(360px, 1fr) var(--inspector-w, 0px);
   gap: 22px;
   padding: 26px 26px 60px;
   align-items: start;
@@ -163,77 +163,19 @@ main {
   z-index: 1;
   max-width: 1400px;
   margin: 0 auto;
-  transition: grid-template-columns 0.2s ease;
-}
-
-#schema-panel,
-#inspector-panel {
-  background: var(--surface-1);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 16px;
-  position: sticky;
-  top: 20px;
-  max-height: calc(100vh - 40px);
-  overflow: auto;
-  scrollbar-color: var(--text-muted) transparent;
-  animation: rise-in 0.35s ease both;
-  transition: padding 0.2s ease;
-}
-
-/* ---- collapsible schema / inspector panels ---- */
-.panel-toggle {
-  cursor: pointer;
-  user-select: none;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-.panel-toggle .chevron {
-  font-size: 9px;
-  color: var(--text-muted);
-  transition: transform 0.15s ease;
-  flex: none;
-}
-#schema-panel.collapsed,
-#inspector-panel.collapsed {
-  padding: 16px 6px;
-  overflow: visible;
-  cursor: pointer;
-}
-#schema-panel.collapsed .chevron,
-#inspector-panel.collapsed .chevron {
-  transform: rotate(-90deg);
-}
-#schema-panel.collapsed .panel-toggle,
-#inspector-panel.collapsed .panel-toggle {
-  writing-mode: vertical-rl;
-  transform: rotate(180deg);
-  margin: 0 auto;
-  gap: 8px;
-}
-#schema-panel.collapsed .panel-body,
-#inspector-panel.collapsed .panel-body {
-  display: none;
-}
-#inspector-panel { animation-delay: 0.08s; }
-#schema-panel::-webkit-scrollbar,
-#inspector-panel::-webkit-scrollbar { width: 8px; }
-#schema-panel::-webkit-scrollbar-track,
-#inspector-panel::-webkit-scrollbar-track { background: transparent; }
-#schema-panel::-webkit-scrollbar-thumb,
-#inspector-panel::-webkit-scrollbar-thumb {
-  background: var(--border);
-  border-radius: 4px;
+  /* Cheap now: row-group-block's content-visibility means this reflow only
+     touches near-viewport elements, not every off-screen row group. */
+  transition: grid-template-columns 0.22s ease;
 }
 
 #diagram-panel { min-width: 0; animation: rise-in 0.35s ease both; animation-delay: 0.03s; }
 
 #file-layout-box {
-  border: 1px solid var(--border);
+  border: 1.5px solid var(--ink);
   border-radius: var(--radius);
   background: var(--surface-1);
   padding: 20px;
+  box-shadow: var(--shadow-hero);
 }
 
 #file-layout {
@@ -245,9 +187,9 @@ main {
 #file-layout::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
 #file-layout::-webkit-scrollbar-thumb:hover { background: var(--series-1); }
 
-/* ---- schema tree ---- */
-#schema-tree ul { list-style: none; margin: 0; padding-left: 14px; }
-#schema-tree li { padding: 3px 0; }
+/* ---- schema tree (rendered inline inside the FileMetadata inspector view) ---- */
+.schema-tree ul { list-style: none; margin: 0; padding-left: 14px; }
+.schema-tree li { padding: 3px 0; }
 .field-name { font-weight: 600; }
 .field-type { color: var(--text-muted); font-size: 10.5px; margin-left: 6px; text-transform: uppercase; }
 
@@ -399,6 +341,13 @@ main {
   background: var(--surface-1);
   box-shadow: var(--shadow-hero);
   animation: rise-in 0.4s ease both;
+  /* Files with thousands of row groups (e.g. large TPC-H tables) otherwise
+     force a full layout/paint of every off-screen card on every reflow --
+     panel collapse/expand, resize, even scroll. This skips that work for
+     anything not near the viewport; the browser re-measures automatically
+     once it scrolls into view. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 500px;
 }
 .row-group-block:hover { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 var(--ink); }
 .row-group-block:active { transform: translate(1px, 1px); box-shadow: 2px 2px 0 var(--ink); }
@@ -418,7 +367,14 @@ main {
 .row-group-header:hover { background: var(--surface-2); }
 .row-group-block.collapsed .row-group-header { margin-bottom: -10px; }
 .row-group-title { font-size: 12.5px; font-weight: 600; }
-.row-group-toggle { display: inline-block; width: 0.9em; color: var(--text-muted); }
+.row-group-toggle {
+  display: inline-block;
+  width: 0.9em;
+  color: var(--text-muted);
+  border-radius: 2px;
+  transition: color 0.1s ease;
+}
+.row-group-toggle:hover { color: var(--accent); }
 .row-group-stats { color: var(--text-muted); font-size: 11px; }
 
 .row-group-block.collapsed .chunk-strip { display: none; }
@@ -554,32 +510,147 @@ main {
 .inspector-facts .k { color: var(--text-muted); }
 .inspector-facts .v { font-weight: 500; text-align: right; }
 
+/* ---- inspector drawer: a grid column that grows in from 0, pushing the
+   diagram narrower instead of overlapping it. Was a fixed-position overlay
+   before, switched to this once row-group-block's content-visibility made
+   animating main's grid-template-columns cheap again (see main's comment). ---- */
+.inspector-drawer {
+  min-width: 0;
+  background: var(--surface-1);
+  border: 1.5px solid var(--ink);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-hero);
+  padding: 16px;
+  position: sticky;
+  top: 26px;
+  max-height: calc(100vh - 52px);
+  overflow: hidden;
+  scrollbar-color: var(--text-muted) transparent;
+  /* Fade out fast on close so the content is gone before main's slower
+     column-width shrink becomes visible -- otherwise it reads as the panel
+     visibly folding shut with readable text still crammed inside it,
+     instead of just disappearing. Fade in is delayed until the column has
+     mostly finished growing, for the same reason in reverse. */
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.1s ease, visibility 0s linear 0.1s;
+}
+.inspector-drawer.open {
+  /* Vertical-only: .term tooltips (e.g. "SNAPPY") are absolutely positioned
+     relative to the word itself, and even while invisible (opacity 0, shown
+     only on hover) they still count toward this container's scrollable
+     content width, quietly forcing a phantom horizontal scrollbar. This
+     panel never needs to scroll sideways anyway. */
+  overflow-x: hidden;
+  overflow-y: auto;
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0.15s ease 0.1s, visibility 0s linear 0s;
+}
+.inspector-drawer::-webkit-scrollbar { width: 8px; }
+.inspector-drawer::-webkit-scrollbar-track { background: transparent; }
+.inspector-drawer::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+
+.inspector-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.inspector-drawer-header h2 { margin: 0; }
+.drawer-close {
+  background: none;
+  border: none;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+.drawer-close:hover { color: var(--text-primary); background: var(--surface-2); }
+
+/* ---- one-time guide banner: tells a first-time visitor how to see the
+   schema and that the diagram is clickable, since neither has a permanent
+   card hinting at it anymore ---- */
+.guide-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  animation: rise-in 0.3s ease both;
+}
+.guide-note[hidden] { display: none; }
+.guide-note ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+.guide-note li { position: relative; padding-left: 16px; }
+.guide-note li::before { content: "→"; position: absolute; left: 0; color: var(--text-muted); }
+.guide-note li + li { margin-top: 4px; }
+.guide-note button {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  opacity: 0.8;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
+  flex: none;
+}
+.guide-note button:hover { opacity: 1; color: var(--text-primary); }
+
+/* ---- jump to beginning / FileMetadata: helps on files with thousands of
+   row groups, where scrolling there manually is a real chore. Each shows
+   only while its destination is actually out of view. ---- */
+.goto-nav {
+  position: fixed;
+  bottom: 24px;
+  left: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 40;
+}
+.goto-fab {
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ink);
+  border: 1px solid var(--ink);
+  border-radius: 50%;
+  font-size: 17px;
+  color: var(--surface-1);
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(34, 31, 38, 0.3);
+  transition: background-color 0.12s ease, transform 0.08s ease;
+}
+.goto-fab:hover { background: var(--accent); transform: translateY(-1px); }
+.goto-fab[hidden] { display: none; }
+
 /* ---- responsive ---- */
 @media (max-width: 900px) {
-  main {
-    grid-template-columns: 1fr;
-  }
-  #schema-panel,
-  #inspector-panel {
+  /* A push panel makes no sense once there's no spare horizontal room to
+     give it -- stack the Inspector below the diagram as a full-width block
+     instead of squeezing a second column into a narrow viewport. */
+  main { grid-template-columns: 1fr; }
+  .inspector-drawer {
     position: static;
     max-height: none;
+    display: none;
   }
-  /* A vertical rail only makes sense when it's reclaiming *horizontal*
-     space next to the diagram; stacked single-column layout has no such
-     column to shrink, so collapse to a slim horizontal bar instead. */
-  #schema-panel.collapsed,
-  #inspector-panel.collapsed {
-    padding: 10px 16px;
-  }
-  #schema-panel.collapsed .panel-toggle,
-  #inspector-panel.collapsed .panel-toggle {
-    writing-mode: horizontal-tb;
-    transform: none;
-    margin: 0;
-    justify-content: flex-start;
-  }
-  #schema-panel.collapsed .chevron,
-  #inspector-panel.collapsed .chevron {
-    transform: rotate(-90deg);
-  }
+  .inspector-drawer.open { display: block; overflow: visible; }
 }

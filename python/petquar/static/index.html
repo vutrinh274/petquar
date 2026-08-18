@@ -15,34 +15,35 @@
   </header>
 
   <main>
-    <aside id="schema-panel">
-      <h2 class="panel-toggle" tabindex="0" role="button" aria-expanded="true" aria-controls="schema-body">
-        <span class="chevron">▾</span> Schema
-      </h2>
-      <div id="schema-body" class="panel-body">
-        <p class="caption">The shape of your data: every column, its type, and whether it can be null.</p>
-        <div id="schema-tree"></div>
-      </div>
-    </aside>
-
     <section id="diagram-panel">
+      <div id="guide-note" class="guide-note" hidden>
+        <ul>
+          <li>Click <strong>FileMetadata</strong> at the end of the file, then expand <strong>Schema</strong> to see every column's type.</li>
+          <li>Click any block in the diagram (a row group, a column chunk, a magic number) to inspect it directly.</li>
+        </ul>
+        <button id="guide-dismiss" type="button" aria-label="Dismiss">×</button>
+      </div>
       <div id="file-layout-box">
         <div id="file-summary" class="summary"></div>
         <div id="file-layout"></div>
       </div>
     </section>
 
-    <aside id="inspector-panel">
-      <h2 class="panel-toggle" tabindex="0" role="button" aria-expanded="true" aria-controls="inspector-body">
-        <span class="chevron">▾</span> Inspector
-      </h2>
-      <div id="inspector-body" class="panel-body">
-        <div id="inspector-content" class="inspector-empty">
-          Click a block in the diagram to learn what it stores.
-        </div>
+    <aside id="inspector-drawer" class="inspector-drawer" aria-hidden="true">
+      <div class="inspector-drawer-header">
+        <h2>Inspector</h2>
+        <button id="inspector-close" class="drawer-close" type="button" aria-label="Close inspector">×</button>
+      </div>
+      <div id="inspector-content" class="inspector-empty">
+        Click a block in the diagram to learn what it stores.
       </div>
     </aside>
   </main>
+
+  <div class="goto-nav">
+    <button id="goto-top" class="goto-fab" type="button" title="Jump to beginning of file" hidden>↑</button>
+    <button id="goto-end" class="goto-fab" type="button" title="Jump to FileMetadata" hidden>↓</button>
+  </div>
 
   <script src="/static/layout.js"></script>
   <script src="/static/app.js"></script>
